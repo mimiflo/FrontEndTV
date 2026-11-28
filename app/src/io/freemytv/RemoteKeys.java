@@ -28,6 +28,9 @@ import android.view.KeyEvent;
  * code (the remote's own code, which tells apart buttons that share a key code), or its key code when it has none.
  * The gear key (KEYCODE_SETTINGS) opened the panel of the TV's own home screen, off in FrontEndTV mode, so it opened
  * nothing: unless it was given an app, it opens Android's settings (or FrontEndTV's, Settings > Remote and Sleep).
+ * A remote whose gear key sends a code of its own (Menu, a maker's key) gets it taught there (Teach My Gear Button),
+ * on every brand: the next key that isn't moving, OK, Back, Home, volume or power is it (Prefs.gearId). A maker's key
+ * named like a settings key (KEYCODE_TCL_SETTINGS...) is taken for the gear without being taught.
  */
 final class RemoteKeys {
     private RemoteKeys() {}
@@ -159,6 +162,23 @@ final class RemoteKeys {
         int source = e.getSource();
         if ((source & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
                 || (source & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) return false;
+        // Teaching the gear key: the next key of the kind is it (moving and Back still reach the settings: Back cancels).
+        // Moving, OK and the rest are never the gear: they don't even look at the files.
+        boolean mayBeGear = gearLearnable(e);
+        if (mayBeGear && gearLearning(c)) {
+            if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) hearGear(c, e);
+            return true;
+        }
+        // The gear key (its own code, or the one it was taught as): Android's settings, unless the person picked
+        // "Left to the TV", or gave that button an app (Remote Buttons comes first), or is teaching a button
+        if (mayBeGear && isGear(e) && !(LEARNED && learning(c))) {
+            String gear = Prefs.gearKey();
+            boolean ownApp = LEARNED && !Prefs.keyApp(id(e)).isEmpty();
+            if (!Prefs.GEAR_TV.equals(gear) && !ownApp) {
+                if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) openGear(c, gear);
+                return true;
+            }
+        }
         int keyCode = e.getKeyCode() == KEY_YOUTUBE_TCL ? Prefs.KEY_YOUTUBE : e.getKeyCode();
         if (LEARNED) {
             if (!learnable(e)) return false;   // the arrows, OK, Back... are never touched
@@ -177,13 +197,6 @@ final class RemoteKeys {
         boolean ours = false;
         for (int key : Prefs.keys()) ours |= key == keyCode;
         String pkg = ours ? Prefs.keyApp(keyCode) : "";
-        if (pkg.isEmpty() && e.getKeyCode() == KeyEvent.KEYCODE_SETTINGS) {
-            String gear = Prefs.gearKey();
-            if (!Prefs.GEAR_TV.equals(gear)) {
-                if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) openGear(c, gear);
-                return true;
-            }
-        }
         if (pkg.isEmpty()) {
             // Left to the TV: if an app opens right after, it's this button's (onWindow)
             if (LEARNED && e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
@@ -206,6 +219,108 @@ final class RemoteKeys {
             if (intent != null) c.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         }
         return true;
+    }
+
+    // MARK: - The gear key
+
+    /** The gear key: KEYCODE_SETTINGS, the button taught as it, or a maker's key named like it. */
+    static boolean isGear(KeyEvent e) {
+        int code = e.getKeyCode();
+        if (code == KeyEvent.KEYCODE_SETTINGS) return true;
+        int taught = Prefs.gearId();
+        return (taught != 0 && id(e) == taught) || namedGear(code);
+    }
+
+    /** A maker's settings key (KEYCODE_TCL_SETTINGS, …_QUICK_SETTINGS, …_DASHBOARD), not a picture or sound one. */
+    private static final java.util.regex.Pattern GEAR_NAME = java.util.regex.Pattern.compile(
+            "KEYCODE_(?:\\w+_)?(?:QUICK_?)?(?:SETTINGS?|DASHBOARD)");
+    private static final java.util.regex.Pattern NOT_GEAR = java.util.regex.Pattern.compile(
+            "PICTURE|SOUND|AUDIO|VIDEO|PQ|ECO|SUBTITLE|CAPTION|ASPECT|3D|NETWORK|LIGHT|AMBI");
+    private static final android.util.SparseBooleanArray namedGears = new android.util.SparseBooleanArray();
+
+    static boolean namedGear(int code) {
+        if (code <= KeyEvent.getMaxKeyCode()) return false;   // Android's own keys: only KEYCODE_SETTINGS
+        synchronized (namedGears) {
+            int at = namedGears.indexOfKey(code);
+            if (at >= 0) return namedGears.valueAt(at);
+            String name = KeyEvent.keyCodeToString(code);
+            boolean gear = GEAR_NAME.matcher(name).matches() && !NOT_GEAR.matcher(name).find();
+            namedGears.put(code, gear);
+            return gear;
+        }
+    }
+
+    /** A key's name for the settings: "MENU", "TCL_SETTINGS", or "code 4071" when it has none. */
+    static String keyName(int code) {
+        String name = KeyEvent.keyCodeToString(code);
+        return name.startsWith("KEYCODE_") ? name.substring(8) : Ui.trf("code {n}", "n", code);
+    }
+
+    /** What the gear key can be taught as: any key but moving, OK, Back, Home, volume and power (Menu can). */
+    static boolean gearLearnable(KeyEvent e) {
+        return e.getKeyCode() == KeyEvent.KEYCODE_MENU || learnable(e);
+    }
+
+    // Teaching it: the settings (process :home) leave a file while they wait; the key service writes what it heard.
+
+    private static java.io.File gearLearnFile(Context c) { return new java.io.File(c.getFilesDir(), "gear-learn"); }
+    private static java.io.File gearHeardFile(Context c) { return new java.io.File(c.getFilesDir(), "gear-heard"); }
+
+    static void startGearLearning(Context c) {
+        //noinspection ResultOfMethodCallIgnored
+        gearHeardFile(c).delete();
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(gearLearnFile(c))) {
+            out.write('1');
+        } catch (java.io.IOException ignored) {
+        }
+    }
+
+    static void stopGearLearning(Context c) {
+        //noinspection ResultOfMethodCallIgnored
+        gearLearnFile(c).delete();
+    }
+
+    /** The key heard as the gear while teaching it: {its id, its key code}, or null. */
+    static int[] gearHeard(Context c) {
+        java.io.File f = gearHeardFile(c);
+        if (!f.exists()) return null;
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(f))) {
+            String[] v = r.readLine().trim().split(" ");
+            return new int[] {Integer.parseInt(v[0]), Integer.parseInt(v[1])};
+        } catch (java.io.IOException | RuntimeException e) {
+            return null;
+        } finally {
+            //noinspection ResultOfMethodCallIgnored
+            f.delete();
+        }
+    }
+
+    /** Waiting for the gear key (a minute at most, in case the settings were left without stopping). */
+    static boolean gearLearning(Context c) {
+        java.io.File f = gearLearnFile(c);
+        if (!f.exists()) return false;
+        long age = System.currentTimeMillis() - f.lastModified();
+        return age >= 0 && age < 60_000;
+    }
+
+    /** `e` is the gear: "id keycode" for the settings, which ask no more. */
+    static void hearGear(Context c, KeyEvent e) {
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(gearHeardFile(c))) {
+            out.write((id(e) + " " + e.getKeyCode()).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (java.io.IOException ignored) {
+        }
+        stopGearLearning(c);
+    }
+
+    /** The key service is on and bound: without it, the gear and app buttons only work on the home screen, if at all. */
+    static boolean serviceRunning(Context c) {
+        android.view.accessibility.AccessibilityManager am = c.getSystemService(android.view.accessibility.AccessibilityManager.class);
+        if (am == null) return false;
+        for (android.accessibilityservice.AccessibilityServiceInfo info
+                : am.getEnabledAccessibilityServiceList(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK)) {
+            if (info.getResolveInfo() != null && HomeMode.PKG.equals(info.getResolveInfo().serviceInfo.packageName)) return true;
+        }
+        return false;
     }
 
     /** The gear key's settings: Android's (the TV's settings app), or FrontEndTV's. */

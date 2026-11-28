@@ -238,9 +238,10 @@ final class HomeMode {
     }
 
     /**
-     * The remote's app buttons (RemoteKeys) need an accessibility service that only filters those keys. It is on only
-     * on TCL, Vestel, KTC, Sony and Xiaomi TVs (and Formovie projectors) in FrontEndTV mode, and goes off with Original. Android turns it off when this app is updated, so the
-     * boot check and an update turn it back on.
+     * The remote's app buttons and the gear key (RemoteKeys) need an accessibility service that only filters keys. It
+     * is on in FrontEndTV mode where RemoteKeys works (every TV but Fire TV), and goes off with Original. Android can
+     * turn it off when this app is updated, or stop it after a crash while it stays on the list: the boot check, an
+     * update and the settings' remote pages turn it back on, or off and on again.
      */
     static void ensureRemoteService(Context c, long delayMs) {
         if (RemoteKeys.supported()) ModeJob.schedule(c, ModeJob.REMOTE, null, delayMs);
@@ -250,6 +251,16 @@ final class HomeMode {
         if (!RemoteKeys.supported() || !FREE.equals(state(app).optString("mode"))) return;
         try (Adb adb = Adb.connect(app, 10_000, null)) {
             remoteService(app, adb, true);
+            // On the list but not running (stopped after a crash, or a TV that holds apps back): off and on again,
+            // with the TV's own background permission where it has one (TCL), as the installer gives it
+            for (int i = 0; i < 10 && !RemoteKeys.serviceRunning(app); i++) android.os.SystemClock.sleep(300);
+            if (!RemoteKeys.serviceRunning(app)) {
+                AppLog.w("remote buttons service on the list but not running: started again");
+                adb.shell("appops set " + PKG + " AUTO_START allow 2>/dev/null; appops set " + PKG + " APP_AUTO_START allow 2>/dev/null");
+                remoteService(app, adb, false);
+                android.os.SystemClock.sleep(800);
+                remoteService(app, adb, true);
+            }
         } catch (IOException e) {
             AppLog.w("remote buttons service: " + e.getMessage());
         }

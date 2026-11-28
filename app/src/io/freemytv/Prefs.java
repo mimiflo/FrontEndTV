@@ -255,6 +255,56 @@ final class Prefs {
         }
     }
 
+    private static long gearIdStamp = -1;
+    private static int gearId, gearCode;
+
+    /**
+     * The button taught as the gear key (RemoteKeys.id: its scan code, else its key code), for a remote whose gear key
+     * has a code of its own; 0 when none was taught. Read for the keys that may be it by the key service (process
+     * :keys): the file "id keycode" again only when it changed.
+     */
+    static synchronized int gearId() {
+        readGearId();
+        return gearId;
+    }
+
+    /** The taught gear key's key code (for its name in the settings), 0 when none was taught. */
+    static synchronized int gearCode() {
+        readGearId();
+        return gearCode;
+    }
+
+    private static void readGearId() {
+        if (app == null) return;
+        File f = new File(app.getFilesDir(), "gear-id");
+        long stamp = f.lastModified() * 31 + f.length();
+        if (stamp == gearIdStamp) return;
+        gearIdStamp = stamp;
+        gearId = gearCode = 0;
+        try (BufferedReader r = new BufferedReader(new FileReader(f))) {
+            String[] v = r.readLine().trim().split(" ");
+            int id = Integer.parseInt(v[0]), code = v.length > 1 ? Integer.parseInt(v[1]) : 0;
+            gearId = id;
+            gearCode = code;
+        } catch (IOException | RuntimeException ignored) {
+        }
+    }
+
+    static synchronized void setGearId(int id, int keyCode) {
+        gearIdStamp = -1;
+        File f = new File(app.getFilesDir(), "gear-id");
+        if (id == 0) {
+            //noinspection ResultOfMethodCallIgnored
+            f.delete();
+            return;
+        }
+        try (FileOutputStream out = new FileOutputStream(f)) {
+            out.write((id + " " + keyCode).getBytes(StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            AppLog.w("gear id: " + e.getMessage());
+        }
+    }
+
     // MARK: - Top buttons
 
     /**

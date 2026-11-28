@@ -214,6 +214,12 @@ public class SettingsActivity extends Activity {
                     if (heard != 0) learned(heard);
                     else if (SystemClock.uptimeMillis() - learnAt > 45_000) stopLearning();
                 }
+                if (gearLearning) {
+                    int[] heard = RemoteKeys.gearHeard(getContext());
+                    if (heard != null) gearLearned(heard[0], heard[1], true);
+                    else if (SystemClock.uptimeMillis() - gearLearnAt > GEAR_WAIT_MS) gearNothingHeard();
+                }
+                checkKeyService();
                 sleepLeft = SleepTimer.minutesLeft(getContext());
                 readNetwork();
                 if (screen == MAIN && (category == CAT_WIFI || category == CAT_APPS)) {
@@ -237,7 +243,7 @@ public class SettingsActivity extends Activity {
                 }
                 wasBusy = nowBusy;
                 invalidate();
-                handler.postDelayed(this, learning ? 250 : busy() || Updater.working() || Wifi.scanning || Wifi.connecting
+                handler.postDelayed(this, learning || gearLearning ? 250 : busy() || Updater.working() || Wifi.scanning || Wifi.connecting
                         || AppSwitches.loading || AppSwitches.working ? 500 : 2000);
             }
         };
@@ -304,7 +310,10 @@ public class SettingsActivity extends Activity {
                     }
                     if (item == UPDATE_ROW) return Ui.tr("Update") + ", " + Updater.label();
                     if (item == SCREEN_OFF_ITEM) return itemLabel(item) + ", " + screenOffName(Prefs.screenOff());
-                    if (item == GEAR_ITEM) return itemLabel(item) + ", " + gearName(Prefs.gearKey());
+                    if (item == GEAR_ITEM) {
+                        return itemLabel(item) + ", " + (gearLearning ? Ui.tr("Press it…") : gearName(Prefs.gearKey()))
+                                + (gearNote() != null ? ". " + gearNote() : "");
+                    }
                     return item < 0 ? "" : itemLabel(item);
                 }
                 case HOME_CHOICE: {
@@ -375,6 +384,7 @@ public class SettingsActivity extends Activity {
 
         void pause() {
             if (learning) stopLearning();
+            if (gearLearning) stopGearLearning(null);
             running = false;
             handler.removeCallbacks(poll);
             Choreographer.getInstance().removeFrameCallback(this);
@@ -770,8 +780,10 @@ public class SettingsActivity extends Activity {
                     Updater.activate(c);
                     return false;
                 case GEAR_ITEM: {
+                    if (gearLearning) return false;   // waiting for the gear key: Back stops
                     List<String[]> list = new ArrayList<>();
                     for (String g : new String[] {Prefs.GEAR_ANDROID, Prefs.GEAR_FRONTENDTV, Prefs.GEAR_TV}) list.add(new String[] {g, gearName(g)});
+                    list.add(new String[] {GEAR_TEACH, Ui.tr("Teach My Gear Button…")});
                     openChoices(PICK_GEAR, list, Prefs.gearKey());
                     return true;
                 }
@@ -815,6 +827,8 @@ public class SettingsActivity extends Activity {
                     note = Ui.tr("Press OK to install it.");
                 } else if (item == UPDATE_ROW && st == Updater.FAILED) {
                     note = Updater.label();
+                } else if (item == GEAR_ITEM) {
+                    note = gearNote();
                 }
                 // The value some cards show before their arrow
                 String value = null;
@@ -823,12 +837,16 @@ public class SettingsActivity extends Activity {
                 } else if (item == SCREEN_OFF_ITEM) {
                     value = screenOffName(Prefs.screenOff());
                 } else if (item == GEAR_ITEM) {
-                    value = gearName(Prefs.gearKey());
+                    value = gearLearning ? Ui.tr("Press it…") : gearName(Prefs.gearKey());
                 } else if (item == UPDATE_ROW && st != Updater.IDLE && st != Updater.FAILED) {
                     value = Updater.label();
                 }
-                boolean spin = (item == 0 && working) || (item == UPDATE_ROW && Updater.working());
-                drawItemCard(c, cardRect(i), i, ITEM_ICONS[item], 0, itemLabel(item), itemAbout(item), value, note, spin,
+                boolean spin = (item == 0 && working) || (item == UPDATE_ROW && Updater.working()) || (item == GEAR_ITEM && gearLearning);
+                String about = itemAbout(item);
+                if (item == GEAR_ITEM && Prefs.gearId() != 0) {
+                    about = Ui.trf("Your gear button: {key}", "key", RemoteKeys.keyName(Prefs.gearCode()));
+                }
+                drawItemCard(c, cardRect(i), i, ITEM_ICONS[item], 0, itemLabel(item), about, value, note, spin,
                         item == UPDATE_ROW && st == Updater.AVAILABLE, seconds);
             }
         }
@@ -1369,6 +1387,161 @@ public class SettingsActivity extends Activity {
             invalidate();
         }
 
+        // MARK: - Teaching the gear key (every TV: a remote whose gear key has a code of its own)
+
+        /** The gear picker's last line: teach the key. */
+        private static final String GEAR_TEACH = "@teach";
+        private static final long GEAR_WAIT_MS = 20_000;
+        private boolean gearLearning;
+        private long gearLearnAt, gearLearnWall;
+        /** What came of it, in the gear card (amber), until gearNoteUntil (uptime); written by the log's reader too. */
+        private volatile String gearNote;
+        private volatile long gearNoteUntil;
+        /** The key service is running (where FrontEndTV mode needs it), and whether this visit asked for it again. */
+        private boolean keysRunning = true, keysAsked;
+
+        private void startGearLearning() {
+            if (learning) stopLearning();
+            gearLearning = true;
+            gearLearnAt = SystemClock.uptimeMillis();
+            gearLearnWall = System.currentTimeMillis();
+            gearNote = null;
+            RemoteKeys.startGearLearning(getContext());
+            HomeMode.ensureRemoteService(getContext(), 0);   // the key service hears it first, even a key the TV keeps from apps
+            handler.removeCallbacks(poll);
+            handler.post(poll);
+            invalidate();
+        }
+
+        private void stopGearLearning(String note) {
+            gearLearning = false;
+            RemoteKeys.stopGearLearning(getContext());
+            showGearNote(note, 20_000);
+        }
+
+        private void showGearNote(String note, long ms) {
+            gearNote = note;
+            gearNoteUntil = SystemClock.uptimeMillis() + ms;
+            postInvalidate();
+        }
+
+        /** The gear card's line while it waits, or what came of it, or that the key service doesn't run. */
+        private String gearNote() {
+            if (gearLearning) return Ui.tr("Press your remote's gear button. Back cancels.");
+            String note = gearNote;
+            if (note != null && SystemClock.uptimeMillis() < gearNoteUntil) return note;
+            if (!keysRunning) return Ui.tr("The remote's key service isn't running: starting it again…");
+            return null;
+        }
+
+        /** The gear key was pressed: it's this one from now on (and it opens something, if it was left to the TV). */
+        private void gearLearned(int id, int keyCode, boolean byService) {
+            Prefs.setGearId(id, keyCode);
+            if (Prefs.GEAR_TV.equals(Prefs.gearKey())) Prefs.setGearKey(Prefs.GEAR_ANDROID);
+            AppLog.w("gear key taught: " + keyCode + (byService ? "" : " (in the settings: no key service)"));
+            String key = RemoteKeys.keyName(keyCode), opens = gearName(Prefs.gearKey());
+            stopGearLearning(byService ? Ui.trf("Learned ({key}): it now opens “{what}”.", "key", key, "what", opens)
+                    : Ui.trf("Learned ({key}), on the home screen only for now: the key service isn't running.", "key", key));
+            gearNoteUntil = SystemClock.uptimeMillis() + 30_000;
+        }
+
+        /**
+         * Nothing came: the TV keeps that key from apps (before the key service sees it). Its log may tell what the
+         * key did (a key code, what it opened): said in the card, and in FrontEndTV's log.
+         */
+        private void gearNothingHeard() {
+            stopGearLearning(Ui.tr("Nothing reached FrontEndTV: the TV keeps this button for itself."));
+            gearNoteUntil = Long.MAX_VALUE;
+            String base = gearNote;
+            Context app = getContext().getApplicationContext();
+            long since = gearLearnWall;
+            java.util.Set<String> off = new java.util.HashSet<>(HomeMode.stringList(state, "disabled"));
+            new Thread(() -> {
+                String found = keptGear(app, since, off);
+                if (found != null && base.equals(gearNote)) showGearNote(base + " " + found, Long.MAX_VALUE / 2);
+            }, "gear-log").start();
+        }
+
+        private static final java.util.regex.Pattern LOG_CMP = java.util.regex.Pattern.compile("cmp=([\\w.]+)/"),
+                LOG_KEY = java.util.regex.Pattern.compile("(?i)key_?code[=: ]+(KEYCODE_\\w+|\\d+)");
+
+        /** What the TV's log says the gear key did while it was awaited (TV's ADB), or null. */
+        private static String keptGear(Context c, long since, java.util.Set<String> off) {
+            if (!Capabilities.adb(c)) return null;
+            String time = new java.text.SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US).format(new java.util.Date(since));
+            try (Adb adb = Adb.connect(c, 10_000, null)) {
+                return keptGear(c, adb.shell("logcat -d -v brief -t '" + time + "' 2>/dev/null | grep -iE "
+                        + "'START u0|resolve activityInfo|No Activity found|ActivityNotFound|key_?code[=: ]' | tail -n 80"), off);
+            } catch (java.io.IOException e) {
+                return null;
+            }
+        }
+
+        /** What those lines of the log say: the key's code, and what it opened if FrontEndTV turned it off. */
+        static String keptGear(Context c, String log, java.util.Set<String> off) {
+            String opened = null, key = null;
+            boolean panel = false;
+            for (String line : log.split("\n")) {
+                if (line.contains(HomeMode.PKG)) continue;   // our own settings, our own log
+                java.util.regex.Matcher m = LOG_CMP.matcher(line);
+                if (line.contains("START u0") && m.find()) opened = m.group(1);
+                if (line.contains("resolve activityInfo")) panel = true;
+                m = LOG_KEY.matcher(line);
+                if (m.find() && !navigationKey(m.group(1))) key = m.group(1);
+            }
+            AppLog.w("gear key kept by the TV: key " + key + ", opened " + opened + (panel ? ", panel" : ""));
+            String said = "";
+            if (key != null) {
+                said = Ui.trf("(Key: {key}.)", "key", key.matches("\\d+") ? RemoteKeys.keyName(Integer.parseInt(key))
+                        : key.toUpperCase(Locale.ROOT).replace("KEYCODE_", ""));
+            }
+            if (opened != null && off.contains(opened)) {
+                said += (said.isEmpty() ? "" : " ") + Ui.trf("It opens the {app} app, turned off by FrontEndTV.", "app", label(c, opened));
+            } else if (panel) {
+                said += (said.isEmpty() ? "" : " ") + Ui.tr("It opens the original home screen's panel, off in FrontEndTV mode.");
+            }
+            return said.isEmpty() ? null : said;
+        }
+
+        private static boolean navigationKey(String key) {
+            switch (key.toUpperCase(Locale.ROOT).replace("KEYCODE_", "")) {
+                case "3": case "4": case "19": case "20": case "21": case "22": case "23": case "24": case "25": case "66":
+                case "164": case "HOME": case "BACK": case "DPAD_UP": case "DPAD_DOWN": case "DPAD_LEFT": case "DPAD_RIGHT":
+                case "DPAD_CENTER": case "ENTER": case "VOLUME_UP": case "VOLUME_DOWN": case "VOLUME_MUTE":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private static String label(Context c, String pkg) {
+            try {
+                PackageManager pm = c.getPackageManager();
+                return String.valueOf(pm.getApplicationLabel(pm.getApplicationInfo(pkg, PackageManager.MATCH_DISABLED_COMPONENTS)));
+            } catch (PackageManager.NameNotFoundException e) {
+                return pkg;
+            }
+        }
+
+        /**
+         * On the remote's page (or while the gear key is awaited): the key service runs where FrontEndTV mode needs it;
+         * if not, it's asked again once per visit (off and on again if it's on the list but stopped).
+         */
+        private void checkKeyService() {
+            boolean watched = gearLearning || (screen == MAIN && !inSide && category == CAT_REMOTE);
+            if (!watched || !freeActive() || !RemoteKeys.supported()) {
+                keysRunning = true;
+                if (screen == MAIN && inSide) keysAsked = false;   // a new visit asks again
+                return;
+            }
+            keysRunning = RemoteKeys.serviceRunning(getContext());
+            if (!keysRunning && !keysAsked) {
+                keysAsked = true;
+                AppLog.w("remote key service not running: asked again");
+                HomeMode.ensureRemoteService(getContext(), 0);
+            }
+        }
+
         /** `text` cut to fit `width`, with "…" where it was cut. */
         private static String fit(String text, Paint p, float width) {
             if (p.measureText(text) <= width) return text;
@@ -1471,6 +1644,15 @@ public class SettingsActivity extends Activity {
 
         boolean onKey(KeyEvent e) {
             boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+            if (gearLearning) {
+                if (e.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+                    if (!down) stopGearLearning(null);
+                } else if (RemoteKeys.gearLearnable(e) && down && e.getRepeatCount() == 0) {
+                    // It reached the settings: the key service didn't take it (it isn't running), the home screen will
+                    gearLearned(RemoteKeys.id(e), e.getKeyCode(), false);
+                }
+                return true;
+            }
             if (learning) {
                 if (e.getKeyCode() == KeyEvent.KEYCODE_BACK) {
                     if (!down) stopLearning();
@@ -1762,9 +1944,14 @@ public class SettingsActivity extends Activity {
             Context c = getContext();
             String[] choice = choices.get(pickScroll + focus);
             if (pickFor == PICK_GEAR) {
-                Prefs.setGearKey(choice[0]);
-                HomeMode.ensureRemoteService(c, 0);   // the key service hears the gear key
                 showItem(GEAR_ITEM);
+                if (GEAR_TEACH.equals(choice[0])) {
+                    startGearLearning();
+                    return;
+                }
+                Prefs.setGearKey(choice[0]);
+                gearNote = null;
+                HomeMode.ensureRemoteService(c, 0);   // the key service hears the gear key
                 return;
             }
             if (pickFor == PICK_SCREEN_OFF) {

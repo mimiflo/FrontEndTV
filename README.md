@@ -16,7 +16,7 @@ Développé par Florian.
 - **Réglages de la TV** en un clic (l'engrenage en haut à droite).
 - **Touches de la télécommande** (Netflix, YouTube…) : reconnues toutes seules, même sur les marques que FrontEndTV ne
   connaît pas (Philips…), et réglables pour ouvrir l'appli de ton choix.
-- **Touche engrenage** de la télécommande : ouvre les paramètres Android (ou les réglages de FrontEndTV).
+- **Touche engrenage** de la télécommande : ouvre les paramètres Android (ou les réglages de FrontEndTV). Si ta télécommande envoie un autre code, FrontEndTV l'apprend (Télécommande et veille → Touche Réglages → Apprendre ma touche engrenage).
 - Pensé pour les petites puces des TV : animations calées sur l'écran, seules les zones qui bougent sont redessinées.
 - Retire les applis publicitaires du constructeur (sans les désinstaller) et remplace l'économiseur d'écran.
   Tout revient comme avant en un clic (*Écran d'accueil* → *Original*).
