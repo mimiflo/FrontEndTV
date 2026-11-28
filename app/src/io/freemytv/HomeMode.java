@@ -182,7 +182,7 @@ final class HomeMode {
     private static final Pattern FACTORY = Pattern.compile("(.*\\.)?(factory|factorymenu|facmenu|fac|hkcfac|testpq)(\\..*)?");
 
     /** Checked before every disable: never the protected list, Amazon's packages, Android's own pieces or a factory menu. */
-    private static boolean mayTurnOff(String pkg) {
+    static boolean mayTurnOff(String pkg) {
         return !PROTECTED.contains(pkg) && !pkg.startsWith("com.amazon.")
                 && !CORE.matcher(pkg).matches() && !FACTORY.matcher(pkg).matches();
     }
@@ -193,7 +193,7 @@ final class HomeMode {
      * the receiver of the remote's Input key and Bluetooth pairing (fusion.android.tv.demo on several MediaTek boards).
      * null when the check didn't finish: then none of them goes off this time.
      */
-    private static Set<String> neededByTv(Adb adb, Set<String> pkgs) throws IOException {
+    static Set<String> neededByTv(Adb adb, Set<String> pkgs) throws IOException {
         Set<String> keep = new HashSet<>();
         if (pkgs.isEmpty()) return keep;
         // Only the package's own requested permissions: a shared user's would match by mistake. A line per package keeps
@@ -359,6 +359,7 @@ final class HomeMode {
             Set<String> disabled = new HashSet<>(stringList(state(c), "disabled"));
             Set<String> present = packages(adb, "");
             Set<String> keptOff = new HashSet<>(stringList(state(c), "keptOff"));
+            Set<String> keptOn = new HashSet<>(stringList(state(c), "keptOn"));   // turned back on in Settings > Apps
             // Off now and not on our list: the person turned it off, unless an earlier install of FrontEndTV did (its
             // list lives in the TV's settings too, since an uninstall erases our state file).
             Set<String> ours = recorded(adb);
@@ -382,7 +383,8 @@ final class HomeMode {
             for (String pkg : targets) {
                 done++;
                 busy(c, Ui.trf("Turning off apps ({done}/{total})…", "done", done, "total", targets.size()));
-                if (!candidates.contains(pkg) || needed.contains(pkg) || owners.contains(pkg) || keptOff.contains(pkg)) continue;
+                if (!candidates.contains(pkg) || needed.contains(pkg) || owners.contains(pkg) || keptOff.contains(pkg)
+                        || keptOn.contains(pkg)) continue;
                 // The TV's home screen only once Google TV's setup app is off: its recovery screen would take Home.
                 if (pkg.equals(homePkg) && setupOn) {
                     AppLog.w("kept the TV's home screen on: Google TV's setup app is still on");
@@ -624,6 +626,7 @@ final class HomeMode {
                 // Off before FrontEndTV: turned off again if a TV update brings one back, but never handed to
                 // Original to turn on.
                 List<String> keptOff = stringList(s, "keptOff");
+                List<String> keptOn = stringList(s, "keptOn");   // turned back on in Settings > Apps: stays on
                 Set<String> candidates = new HashSet<>();
                 for (String pkg : wanted) {
                     if (present.contains(pkg) && !keptOff.contains(pkg) && mayTurnOff(pkg)) candidates.add(pkg);
@@ -656,7 +659,8 @@ final class HomeMode {
                 boolean setupOn = present.contains(GOOGLE_SETUP) && !disabledNow.contains(GOOGLE_SETUP)
                         && s.optBoolean("setupHome", true);
                 for (String pkg : order) {
-                    if (!mayTurnOff(pkg) || !present.contains(pkg) || owners.contains(pkg) || wait.contains(pkg)) continue;
+                    if (!mayTurnOff(pkg) || !present.contains(pkg) || owners.contains(pkg) || wait.contains(pkg)
+                            || keptOn.contains(pkg)) continue;
                     if (pkg.equals(HTC_HOME) && !jmOurs) continue;
                     if (disabledNow.contains(pkg)) {
                         if (!keptOff.contains(pkg)) disabled.add(pkg);
@@ -771,7 +775,7 @@ final class HomeMode {
      * Apps that saved a Wi-Fi network ("cname" in the Wi-Fi service's list of saved networks), or null when the Wi-Fi
      * service didn't answer (some firmware turns its dumps off): then nobody can tell.
      */
-    private static Set<String> wifiOwners(Adb adb) throws IOException {
+    static Set<String> wifiOwners(Adb adb) throws IOException {
         String out = adb.shell("dumpsys wifi | grep -o -E 'cname=[^ ]*|^Wi-Fi is [a-z]+'");
         if (!out.contains("cname=") && !out.contains("Wi-Fi is")) return null;
         Set<String> owners = new HashSet<>();
@@ -830,7 +834,7 @@ final class HomeMode {
     }
 
     /** Packages the shell sees (all; "-d" = only the disabled ones). The app alone can't see the ones it doesn't declare. */
-    private static Set<String> packages(Adb adb, String flags) throws IOException {
+    static Set<String> packages(Adb adb, String flags) throws IOException {
         Set<String> out = new HashSet<>();
         for (String line : adb.shell("pm list packages " + flags).split("\n")) {
             line = line.trim();
@@ -898,6 +902,65 @@ final class HomeMode {
     private static JSONObject metrics(JSONObject s, String mode) {
         JSONObject metrics = s.optJSONObject("metrics");
         return metrics == null ? null : metrics.optJSONObject(mode);
+    }
+
+    // MARK: - The person's own choices (Settings > Apps)
+
+    /**
+     * What the switch handles itself: the TV's home screens, Google TV's setup app (alone, its recovery screen takes the
+     * Home button), the TV's screensaver, and FrontEndTV. They change only with Home Screen > FrontEndTV / Original.
+     */
+    static Set<String> switchPieces(Context c) {
+        JSONObject s = state(c);
+        Set<String> out = new HashSet<>(Arrays.asList(PKG, GOOGLE_SETUP, packageOf(GOOGLE_HOME), TV_LAUNCHER, TV_RECOMMENDATIONS,
+                HTC_HOME, JM_LAUNCHER));
+        String home = packageOf(originalHome(s)), dream = packageOf(originalDream(s));
+        if (home != null) out.add(home);
+        if (dream != null) out.add(dream);
+        return out;
+    }
+
+    /**
+     * Before the person turns `pkg` off in Settings > Apps, the switch's own checks: never what the TV needs (its
+     * inputs, remote, system: mayTurnOff, neededByTv), never an app that saved the Wi-Fi (Android would erase those
+     * networks, #14). null when it may go off; else why not, for the person to read.
+     */
+    static String whyKeepOn(Adb adb, String pkg) throws IOException {
+        if (!mayTurnOff(pkg)) return Ui.tr("the TV needs it to work");
+        Set<String> owners = wifiOwners(adb);
+        if (owners == null && !"0".equals(adb.shell("settings get global wifi_on").trim())) {
+            return Ui.tr("I couldn't check which app saved the Wi-Fi");
+        }
+        if (owners != null && owners.contains(pkg)) return Ui.tr("it saved the TV's Wi-Fi: turned off, Android would erase those networks");
+        Set<String> needed = neededByTv(adb, Collections.singleton(pkg));
+        if (needed == null || needed.contains(pkg)) return Ui.tr("the TV's inputs or remote need it");
+        return null;
+    }
+
+    /**
+     * The person turned `pkg` on or off in Settings > Apps, and their choice holds: off, it stays off with Original
+     * (keptOff); on again, one FrontEndTV mode turns off stays on through the switch and the checks (keptOn).
+     */
+    static void userChoice(Context c, Adb adb, String pkg, boolean on) {
+        synchronized (RUN) {
+            JSONObject s = state(c);
+            Set<String> keptOff = new HashSet<>(stringList(s, "keptOff")), keptOn = new HashSet<>(stringList(s, "keptOn"));
+            Set<String> disabled = new HashSet<>(stringList(s, "disabled"));
+            if (on) {
+                keptOff.remove(pkg);
+                if (disabled.remove(pkg) || Arrays.asList(DEBLOAT).contains(pkg) || Arrays.asList(ASSISTANT).contains(pkg)) keptOn.add(pkg);
+            } else {
+                keptOn.remove(pkg);
+                keptOff.add(pkg);
+            }
+            try {
+                s.put("keptOff", new JSONArray(sorted(keptOff))).put("keptOn", new JSONArray(sorted(keptOn)))
+                        .put("disabled", new JSONArray(sorted(disabled)));
+            } catch (JSONException ignored) {}
+            save(c, s);
+            record(adb, disabled);
+            AppLog.w("apps: " + pkg + (on ? " turned on" : " turned off") + " by the person");
+        }
     }
 
     // MARK: - State (a file shared by the two processes; atomic writes)

@@ -34,6 +34,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.HashMap;
 import java.util.Locale;
 import java.util.Set;
 
@@ -177,7 +179,8 @@ public class SettingsActivity extends Activity {
         private final List<String> shelfOrder = new ArrayList<>();
         private boolean editingTop;
         private int pickFor, pickCurrent, pickScroll;   // pickFor: the remote button (index + 1)
-        private static final int PICK_CITY = 0, PICK_LANGUAGE = -1, PICK_SLEEP = -2, PICK_PLACE = -3, PICK_SCREEN_OFF = -4;
+        private static final int PICK_CITY = 0, PICK_LANGUAGE = -1, PICK_SLEEP = -2, PICK_PLACE = -3, PICK_SCREEN_OFF = -4,
+                PICK_GEAR = -5;
         /** Sleep Timer's pickers (PICK_SLEEP and below): their choices as {value, name}, and the value now. */
         private final List<String[]> choices = new ArrayList<>();
         private String choiceNow = "";
@@ -213,10 +216,10 @@ public class SettingsActivity extends Activity {
                 }
                 sleepLeft = SleepTimer.minutesLeft(getContext());
                 readNetwork();
-                if (screen == MAIN && category == CAT_WIFI) {
-                    Wifi.refreshIfStale(getContext());
+                if (screen == MAIN && (category == CAT_WIFI || category == CAT_APPS)) {
+                    if (category == CAT_WIFI) Wifi.refreshIfStale(getContext());
                     if (!inSide && focus >= mainRows()) focus = mainRows() - 1;   // the list got shorter
-                    wifiScroll = Math.max(0, Math.min(wifiScroll, wifiList() - (mainRows() - 1)));
+                    pageScroll = Math.max(0, Math.min(pageScroll, pageList() - (mainRows() - 1)));
                 }
                 picksOn = Recs.on(getContext());
                 recs = Recs.status(getContext());
@@ -234,7 +237,8 @@ public class SettingsActivity extends Activity {
                 }
                 wasBusy = nowBusy;
                 invalidate();
-                handler.postDelayed(this, learning ? 250 : busy() || Updater.working() || Wifi.scanning || Wifi.connecting ? 500 : 2000);
+                handler.postDelayed(this, learning ? 250 : busy() || Updater.working() || Wifi.scanning || Wifi.connecting
+                        || AppSwitches.loading || AppSwitches.working ? 500 : 2000);
             }
         };
 
@@ -280,9 +284,14 @@ public class SettingsActivity extends Activity {
             switch (screen) {
                 case MAIN: {
                     if (inSide) return catName(row) + ", " + Ui.trf("{i} of {n}", "i", row + 1, "n", CATS);
+                    if (category == CAT_APPS) {
+                        if (row == 0) return Ui.tr("Apps") + ", " + Ui.plural("plural|one:{n} app off|other:{n} apps off", AppSwitches.offCount());
+                        AppSwitches.App a = appAt(pageScroll + row - 1);
+                        return a == null ? "" : a.name + ", " + appState(a);
+                    }
                     if (category == CAT_WIFI) {
                         if (row == 0) return "Wi-Fi, " + (Wifi.current.isEmpty() ? Ui.tr("Not connected") : Wifi.current);
-                        Wifi.Network n = wifiNetwork(wifiScroll + row - 1);
+                        Wifi.Network n = wifiNetwork(pageScroll + row - 1);
                         return n == null ? Ui.tr("More Wi-Fi Settings")
                                 : n.ssid + (n.ssid.equals(Wifi.current) ? ", " + Ui.tr("Connected") : "");
                     }
@@ -295,6 +304,7 @@ public class SettingsActivity extends Activity {
                     }
                     if (item == UPDATE_ROW) return Ui.tr("Update") + ", " + Updater.label();
                     if (item == SCREEN_OFF_ITEM) return itemLabel(item) + ", " + screenOffName(Prefs.screenOff());
+                    if (item == GEAR_ITEM) return itemLabel(item) + ", " + gearName(Prefs.gearKey());
                     return item < 0 ? "" : itemLabel(item);
                 }
                 case HOME_CHOICE: {
@@ -372,7 +382,7 @@ public class SettingsActivity extends Activity {
 
         @Override public void doFrame(long frameTimeNanos) {
             if (!running) return;
-            boolean moving = busy() || Updater.working() || Wifi.scanning || Wifi.connecting;
+            boolean moving = busy() || Updater.working() || Wifi.scanning || Wifi.connecting || AppSwitches.loading || AppSwitches.working;
             for (Spring s : pop) moving |= !s.settled();
             if (moving) invalidate();
             Choreographer.getInstance().postFrameCallback(this);
@@ -500,25 +510,25 @@ public class SettingsActivity extends Activity {
 
         // MARK: - The main page: the categories on the left, the open one's settings on the right
 
-        /** The settings' cards: 0-8, then the screensaver's "Turn the screen off". */
-        private static final int SCREEN_OFF_ITEM = 9;
-        private static final int CAT_HOME = 0, CAT_SAVER = 1, CAT_REMOTE = 2, CAT_WIFI = 3, CAT_TV = 4, CATS = 5;
-        /** Each category's cards (Wi-Fi has a page of its own: the networks). */
-        private static final int[][] CAT_ITEMS = {{0, 2, 3, 4}, {1, SCREEN_OFF_ITEM}, {5, 6}, {}, {7, UPDATE_ROW}};
-        private static final String[] CAT_ICONS = {"home", "sparkles", "gamepad", null, "tv_settings"};   // null: the Wi-Fi sign
+        /** The settings' cards: 0-8, then the screensaver's "Turn the screen off" and the remote's gear key. */
+        private static final int SCREEN_OFF_ITEM = 9, GEAR_ITEM = 10;
+        private static final int CAT_HOME = 0, CAT_SAVER = 1, CAT_REMOTE = 2, CAT_APPS = 3, CAT_WIFI = 4, CAT_TV = 5, CATS = 6;
+        /** Each category's cards (Apps and Wi-Fi have a page of their own: the apps, the networks). */
+        private static final int[][] CAT_ITEMS = {{0, 2, 3, 4}, {1, SCREEN_OFF_ITEM}, {5, GEAR_ITEM, 6}, {}, {}, {7, UPDATE_ROW}};
+        private static final String[] CAT_ICONS = {"home", "sparkles", "gamepad", "apps", null, "tv_settings"};   // null: the Wi-Fi sign
         private static final String[] ITEM_ICONS = {"live_tv", "play", "settings", "apps", "tv", "gamepad", "bedtime",
-                "tv_settings", "sync", "bedtime"};
-        private static final float SIDE_TOP = 196, SIDE_ROW = 72, CARDS_TOP = 196, WIFI_LIST_TOP = 372;
-        /** Wi-Fi page: the list's rows on screen at once (a longer list scrolls). */
-        private static final int WIFI_VISIBLE = 7;
+                "tv_settings", "sync", "bedtime", "settings"};
+        private static final float SIDE_TOP = 196, SIDE_ROW = 72, CARDS_TOP = 196, PAGE_LIST_TOP = 372;
+        /** The Wi-Fi and Apps pages: the list's rows on screen at once (a longer list scrolls). */
+        private static final int PAGE_VISIBLE = 7;
 
         /**
          * The category open on the main page (it follows the focus on the left), whether the focus is on the categories
-         * or on the Wi-Fi sign at the top right (which opens Wi-Fi), and the first Wi-Fi list row shown.
+         * or on the Wi-Fi sign at the top right (which opens Wi-Fi), and the first list row shown (Apps, Wi-Fi).
          */
         private int category;
         private boolean inSide = true, onCorner;
-        private int wifiScroll;
+        private int pageScroll;
         private final RectF cardBox = new RectF(), sideBox = new RectF();
 
         private static String catName(int cat) {
@@ -526,6 +536,7 @@ public class SettingsActivity extends Activity {
                 case CAT_HOME: return Ui.tr("Home Screen");
                 case CAT_SAVER: return Ui.tr("Screensaver");
                 case CAT_REMOTE: return Ui.tr("Remote and Sleep");
+                case CAT_APPS: return Ui.tr("Apps");
                 case CAT_WIFI: return "Wi-Fi";
                 default: return Ui.tr("TV and Updates");
             }
@@ -536,6 +547,7 @@ public class SettingsActivity extends Activity {
                 case CAT_HOME: return Ui.tr("FrontEndTV, the apps and the buttons of the home screen");
                 case CAT_SAVER: return Ui.tr("What the TV does while nobody uses it");
                 case CAT_REMOTE: return Ui.tr("The remote's buttons and the sleep timer");
+                case CAT_APPS: return Ui.tr("Turn the TV's apps on or off");
                 case CAT_WIFI: return Ui.tr("The network the TV is on, and the ones around it");
                 default: return Ui.tr("The TV's own settings and FrontEndTV's new versions");
             }
@@ -552,6 +564,7 @@ public class SettingsActivity extends Activity {
                 case 6: return Ui.tr("Sleep Timer");
                 case 7: return Ui.tr("TV Settings");
                 case UPDATE_ROW: return Ui.tr("Update");
+                case GEAR_ITEM: return Ui.tr("Gear Button");
                 default: return Ui.tr("Turn the Screen Off");
             }
         }
@@ -567,6 +580,7 @@ public class SettingsActivity extends Activity {
                 case 6: return Ui.tr("Turns the TV off after a while");
                 case 7: return Ui.tr("Network, picture, sound and the rest of the TV");
                 case UPDATE_ROW: return Ui.tr("Looked for every 30 minutes");
+                case GEAR_ITEM: return Ui.tr("What the remote's gear button opens");
                 default: return Ui.tr("Puts the TV to sleep instead of leaving the screensaver on");
             }
         }
@@ -575,6 +589,12 @@ public class SettingsActivity extends Activity {
         private static String screenOffName(int minutes) {
             return minutes < 0 ? Ui.tr("Never") : minutes == 0 ? Ui.tr("Right away")
                     : Ui.trf("After {time}", "time", SleepTimer.duration(minutes));
+        }
+
+        /** The gear key's choice, in words. */
+        private static String gearName(String gear) {
+            return Prefs.GEAR_FRONTENDTV.equals(gear) ? Ui.tr("FrontEndTV Settings")
+                    : Prefs.GEAR_TV.equals(gear) ? Ui.tr("Left to the TV") : Ui.tr("Android Settings");
         }
 
         /** The card at row `i` of the open category; -1 if none. */
@@ -600,8 +620,13 @@ public class SettingsActivity extends Activity {
         /** The main page's rows: the categories (focus on the left), or the open one's cards, or Wi-Fi's status and list. */
         private int mainRows() {
             if (inSide) return CATS;
-            if (category == CAT_WIFI) return 1 + Math.min(WIFI_VISIBLE, wifiList());
+            if (category == CAT_WIFI || category == CAT_APPS) return 1 + Math.min(PAGE_VISIBLE, pageList());
             return CAT_ITEMS[category].length;
+        }
+
+        /** The open page's list: the apps, or the Wi-Fi's. */
+        private int pageList() {
+            return category == CAT_APPS ? AppSwitches.apps.size() : wifiList();
         }
 
         /** The Wi-Fi list: the networks around (none without ADB), then "More Wi-Fi Settings". */
@@ -623,8 +648,8 @@ public class SettingsActivity extends Activity {
         }
 
         /** Wi-Fi row `i` (1 and on: the list), in pixels. */
-        private RectF wifiRowRect(int i) {
-            float y = WIFI_LIST_TOP + (i - 1) * (LIST_ROW_H + LIST_ROW_GAP);
+        private RectF pageRowRect(int i) {
+            float y = PAGE_LIST_TOP + (i - 1) * (LIST_ROW_H + LIST_ROW_GAP);
             cardBox.set(CONTENT_L * k, y * k, CONTENT_R * k, (y + LIST_ROW_H) * k);
             return cardBox;
         }
@@ -637,7 +662,7 @@ public class SettingsActivity extends Activity {
         }
 
         private RectF mainBox(int row) {
-            return inSide ? sideRect(row) : category == CAT_WIFI && row > 0 ? wifiRowRect(row) : cardRect(row);
+            return inSide ? sideRect(row) : (category == CAT_WIFI || category == CAT_APPS) && row > 0 ? pageRowRect(row) : cardRect(row);
         }
 
         /** The main page's arrows: up and down in the categories or the cards; right goes in, left back out to the categories. */
@@ -655,8 +680,9 @@ public class SettingsActivity extends Activity {
                     int next = Math.max(0, Math.min(CATS - 1, category + rows));
                     if (next == category) return;
                     category = focus = next;
-                    wifiScroll = 0;
+                    pageScroll = 0;
                     if (category == CAT_WIFI) Wifi.refreshIfStale(getContext());
+                    if (category == CAT_APPS) AppSwitches.loadIfStale(getContext());
                 }
                 return;
             }
@@ -670,10 +696,10 @@ public class SettingsActivity extends Activity {
                 onCorner = true;
                 return;
             }
-            if (category == CAT_WIFI && focus >= 1) {
+            if ((category == CAT_WIFI || category == CAT_APPS) && focus >= 1) {
                 int visible = mainRows() - 1;
-                if (rows > 0 && focus == visible && wifiScroll + visible < wifiList()) wifiScroll++;
-                else if (rows < 0 && focus == 1 && wifiScroll > 0) wifiScroll--;
+                if (rows > 0 && focus == visible && pageScroll + visible < pageList()) pageScroll++;
+                else if (rows < 0 && focus == 1 && pageScroll > 0) pageScroll--;
                 else focus = Math.max(0, Math.min(visible, focus + rows));
                 return;
             }
@@ -683,8 +709,9 @@ public class SettingsActivity extends Activity {
         private void enterCategory() {
             inSide = onCorner = false;
             focus = 0;
-            wifiScroll = 0;
+            pageScroll = 0;
             if (category == CAT_WIFI) Wifi.refreshIfStale(getContext());
+            if (category == CAT_APPS) AppSwitches.loadIfStale(getContext());
         }
 
         /** OK on the main page; true when the page changed (the focus springs start again). */
@@ -701,6 +728,10 @@ public class SettingsActivity extends Activity {
             }
             if (category == CAT_WIFI) {
                 activateWifi();
+                return false;
+            }
+            if (category == CAT_APPS) {
+                activateApps();
                 return false;
             }
             switch (itemAt(focus)) {
@@ -738,6 +769,12 @@ public class SettingsActivity extends Activity {
                 case UPDATE_ROW:
                     Updater.activate(c);
                     return false;
+                case GEAR_ITEM: {
+                    List<String[]> list = new ArrayList<>();
+                    for (String g : new String[] {Prefs.GEAR_ANDROID, Prefs.GEAR_FRONTENDTV, Prefs.GEAR_TV}) list.add(new String[] {g, gearName(g)});
+                    openChoices(PICK_GEAR, list, Prefs.gearKey());
+                    return true;
+                }
                 case SCREEN_OFF_ITEM: {
                     List<String[]> list = new ArrayList<>();
                     for (int m : new int[] {-1, 0, 5, 10, 15, 30, 60}) list.add(new String[] {String.valueOf(m), screenOffName(m)});
@@ -756,6 +793,10 @@ public class SettingsActivity extends Activity {
             c.drawText(catAbout(category), CONTENT_L * k, 154 * k, pageSub);
             if (category == CAT_WIFI) {
                 drawWifiPage(c, seconds);
+                return;
+            }
+            if (category == CAT_APPS) {
+                drawAppsPage(c, seconds);
                 return;
             }
             boolean working = busy();
@@ -781,6 +822,8 @@ public class SettingsActivity extends Activity {
                     value = working ? (busyText.isEmpty() ? Ui.tr("Starting…") : busyText) : freeActive() ? "FrontEndTV" : Ui.tr("Original");
                 } else if (item == SCREEN_OFF_ITEM) {
                     value = screenOffName(Prefs.screenOff());
+                } else if (item == GEAR_ITEM) {
+                    value = gearName(Prefs.gearKey());
                 } else if (item == UPDATE_ROW && st != Updater.IDLE && st != Updater.FAILED) {
                     value = Updater.label();
                 }
@@ -899,13 +942,13 @@ public class SettingsActivity extends Activity {
             int bars = wifiOn() ? Wifi.level(wifiRssi()) : 0;
             drawItemCard(c, cardRect(0), 0, null, bars, name, about, value, note, Wifi.scanning || Wifi.connecting, false, seconds);
 
-            c.drawText(Ui.tr("NETWORKS AROUND"), CONTENT_L * k, (WIFI_LIST_TOP - 22) * k, header);
+            c.drawText(Ui.tr("NETWORKS AROUND"), CONTENT_L * k, (PAGE_LIST_TOP - 22) * k, header);
             List<Wifi.Network> nets = Wifi.networks;
             int rows = mainRows() - 1;
-            if (inSide) rows = Math.min(WIFI_VISIBLE, wifiList());
+            if (inSide) rows = Math.min(PAGE_VISIBLE, wifiList());
             for (int i = 1; i <= rows; i++) {
-                int at = wifiScroll + i - 1;
-                rowRect.set(wifiRowRect(i));
+                int at = pageScroll + i - 1;
+                rowRect.set(pageRowRect(i));
                 float f = drawRowBackground(c, i);
                 Wifi.Network n = at < nets.size() ? nets.get(at) : null;
                 rowLabel.setColor(blend(0xF2FFFFFF, INK, f));
@@ -933,13 +976,13 @@ public class SettingsActivity extends Activity {
             }
             // Under the list: where it stands, and how to join where this TV can't from here
             Paint hint = Ui.text(Ui.regular, 23 * k, 0x8CFFFFFF);
-            float hy = (WIFI_LIST_TOP + rows * (LIST_ROW_H + LIST_ROW_GAP) + 36) * k;
+            float hy = (PAGE_LIST_TOP + rows * (LIST_ROW_H + LIST_ROW_GAP) + 36) * k;
             String say = !adb ? Ui.tr("To see and join networks here, turn on FrontEndTV mode in Home Screen.")
                     : !Wifi.read ? Ui.tr("Looking for networks…")
                     : !Wifi.enabled ? Ui.tr("Turn Wi-Fi on to see the networks around.")
                     : Wifi.enabled && nets.isEmpty() ? Ui.tr("No network found.")
                     : !Wifi.JOINABLE ? Ui.tr("On this TV, networks are joined in its own Wi-Fi settings.")
-                    : wifiList() > WIFI_VISIBLE ? (wifiScroll + Math.max(focus, 1)) + " / " + wifiList() + "  ·  " + Ui.tr("OK joins the network: type its password with the remote.")
+                    : wifiList() > PAGE_VISIBLE ? (pageScroll + Math.max(focus, 1)) + " / " + wifiList() + "  ·  " + Ui.tr("OK joins the network: type its password with the remote.")
                     : Ui.tr("OK joins the network: type its password with the remote.");
             c.drawText(say, CONTENT_L * k + 30 * k, hy, hint);
         }
@@ -967,7 +1010,7 @@ public class SettingsActivity extends Activity {
                 else Wifi.refresh(c);
                 return;
             }
-            Wifi.Network n = wifiNetwork(wifiScroll + focus - 1);
+            Wifi.Network n = wifiNetwork(pageScroll + focus - 1);
             if (n == null) {
                 openWifiSettings();
             } else if (n.ssid.equals(Wifi.current)) {
@@ -1015,9 +1058,142 @@ public class SettingsActivity extends Activity {
             if (!n.open() && password.isEmpty()) return;
             Wifi.connect(getContext(), n, password);
             focus = 0;
-            wifiScroll = 0;
+            pageScroll = 0;
             invalidate();
             spoken.focusMoved();
+        }
+
+        // MARK: - Apps
+
+        private static AppSwitches.App appAt(int at) {
+            List<AppSwitches.App> list = AppSwitches.apps;
+            return at >= 0 && at < list.size() ? list.get(at) : null;
+        }
+
+        /** The app's state, in words: on, off (by the person or FrontEndTV mode), or why it stays on. */
+        private static String appState(AppSwitches.App a) {
+            if (!a.on) return a.byMode ? Ui.tr("Put aside by FrontEndTV") : Ui.tr("app|Off");
+            return a.lock != null ? Ui.tr("Always on") : Ui.tr("app|On");
+        }
+
+        /** The apps' icons, made once (the list redraws often). */
+        private final Map<String, android.graphics.Bitmap> appIcons = new HashMap<>();
+
+        private android.graphics.Bitmap appIcon(String pkg, int size) {
+            if (appIcons.containsKey(pkg)) return appIcons.get(pkg);
+            android.graphics.Bitmap b = null;
+            try {
+                android.graphics.drawable.Drawable d = getContext().getPackageManager().getApplicationIcon(pkg);
+                b = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888);
+                d.setBounds(0, 0, size, size);
+                d.draw(new Canvas(b));
+            } catch (PackageManager.NameNotFoundException | RuntimeException ignored) {
+                b = null;   // not visible to this app (one that's off, with no launcher): a plain tile
+            }
+            appIcons.put(pkg, b);
+            return b;
+        }
+
+        /**
+         * The Apps page: how many are off (OK reads the list again), then every app, with its switch (OK turns it on or
+         * off; off asks first). What the TV needs, or the switch handles, says why it stays on.
+         */
+        private void drawAppsPage(Canvas c, float seconds) {
+            boolean adb = Capabilities.adb(getContext());
+            List<AppSwitches.App> apps = AppSwitches.apps;
+            int off = AppSwitches.offCount();
+            String name = !AppSwitches.read ? Ui.tr("Reading the apps…") : off == 0 ? Ui.tr("All the apps are on")
+                    : Ui.plural("plural|one:{n} app off|other:{n} apps off", off);
+            String about = adb ? Ui.tr("Off, an app leaves the TV but stays installed. OK here reads the list again.")
+                    : Ui.tr("To turn apps on or off, turn on FrontEndTV mode in Home Screen.");
+            String note = AppSwitches.message.isEmpty() ? null : AppSwitches.message;
+            drawItemCard(c, cardRect(0), 0, "apps", 0, name, about, null, note, AppSwitches.loading || AppSwitches.working, false, seconds);
+
+            c.drawText(Ui.tr("THE TV'S APPS"), CONTENT_L * k, (PAGE_LIST_TOP - 22) * k, header);
+            int rows = inSide ? Math.min(PAGE_VISIBLE, apps.size()) : mainRows() - 1;
+            int icon = Math.round(34 * k);
+            for (int i = 1; i <= rows; i++) {
+                AppSwitches.App a = appAt(pageScroll + i - 1);
+                if (a == null) break;
+                rowRect.set(pageRowRect(i));
+                float f = drawRowBackground(c, i);
+                float cy = rowRect.centerY(), right = rowRect.right - 30 * k;
+                android.graphics.Bitmap b = appIcon(a.pkg, icon);
+                tmp.set(rowRect.left + 30 * k, cy - icon / 2f, rowRect.left + 30 * k + icon, cy + icon / 2f);
+                if (b != null) {
+                    iconPaint.setAlpha(a.on ? 255 : 110);
+                    c.drawBitmap(b, null, tmp, iconPaint);
+                } else {
+                    card.setColor(0xFF2A3447);
+                    c.drawRoundRect(tmp, 8 * k, 8 * k, card);
+                }
+                // On the right: the switch (violet, knob right: on), or a padlock for one that stays on
+                if (a.on && a.lock != null) {
+                    drawLock(c, right - 10 * k, cy, 0x99FFFFFF);
+                    right -= 40 * k;
+                } else {
+                    float w = 52 * k, h = 28 * k;
+                    tmp.set(right - w, cy - h / 2, right, cy + h / 2);
+                    dot.setColor(a.on ? 0xFF7B61FF : 0xFF3A4458);
+                    c.drawRoundRect(tmp, h / 2, h / 2, dot);
+                    dot.setColor(a.on ? 0xFFFFFFFF : 0xFFAEB5C4);
+                    c.drawCircle(a.on ? tmp.right - h / 2 : tmp.left + h / 2, cy, h / 2 - 4 * k, dot);
+                    right -= w + 18 * k;
+                }
+                String state = appState(a);
+                rowValue.setColor(a.on ? 0x99FFFFFF : a.byMode ? 0xFFB9A6FF : 0xFFFFC266);
+                c.drawText(state, right, cy + Ui.halfCap(rowValue), rowValue);
+                right -= rowValue.measureText(state) + 28 * k;
+                rowLabel.setColor(a.on ? blend(0xF2FFFFFF, INK, f) : 0x99FFFFFF);
+                float x = rowRect.left + 30 * k + icon + 22 * k;
+                c.drawText(fit(a.name, rowLabel, right - x), x, cy + Ui.halfCap(rowLabel), rowLabel);
+            }
+            Paint hint = Ui.text(Ui.regular, 23 * k, 0x8CFFFFFF);
+            float hy = (PAGE_LIST_TOP + rows * (LIST_ROW_H + LIST_ROW_GAP) + 36) * k;
+            AppSwitches.App focused = focus >= 1 ? appAt(pageScroll + focus - 1) : null;
+            String say = !adb ? Ui.tr("Needs FrontEndTV mode: turn it on in Home Screen.")
+                    : focused != null && focused.on && focused.lock != null ? focused.lock
+                    : Ui.tr("OK turns the app on or off.");
+            String where = apps.size() > PAGE_VISIBLE ? (pageScroll + Math.max(focus, 1)) + " / " + apps.size() + "  ·  " : "";
+            c.drawText(fit(where + say, hint, (CONTENT_R - CONTENT_L - 30) * k), CONTENT_L * k + 30 * k, hy, hint);
+        }
+
+        private final Paint iconPaint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+
+        /** OK on the Apps page: reads the list again (the first card), or turns the focused app on or off. */
+        private void activateApps() {
+            Context c = getContext();
+            if (focus == 0) {
+                AppSwitches.load(c);
+                return;
+            }
+            AppSwitches.App a = appAt(pageScroll + focus - 1);
+            if (a == null || AppSwitches.working || AppSwitches.loading) return;
+            if (!Capabilities.adb(c)) {
+                Toast.makeText(c, Capabilities.missing(c, Capabilities.NEED_ADB), Toast.LENGTH_LONG).show();
+            } else if (busy()) {
+                Toast.makeText(c, Ui.tr("Wait until the home screen has switched."), Toast.LENGTH_SHORT).show();
+            } else if (!a.on) {
+                AppSwitches.set(c, a, true);
+            } else if (a.lock != null) {
+                Toast.makeText(c, a.lock, Toast.LENGTH_LONG).show();
+            } else {
+                askTurnOff(a);
+            }
+        }
+
+        /** Before an app goes off: what that means, with Cancel chosen first (a stray OK changes nothing). */
+        private void askTurnOff(AppSwitches.App a) {
+            AlertDialog dialog = new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle(Ui.trf("Turn {app} off?", "app", a.name))
+                    .setMessage(Ui.tr("It leaves the TV and its button, but nothing is deleted: turn it back on here whenever you like."))
+                    .setPositiveButton(Ui.tr("Turn off"), (d, which) -> {
+                        AppSwitches.set(getContext(), a, false);
+                        invalidate();
+                    })
+                    .setNegativeButton(Ui.tr("Cancel"), null)
+                    .show();
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus();
         }
 
         // MARK: - Sidebar and clock
@@ -1365,6 +1541,8 @@ public class SettingsActivity extends Activity {
                                 focus = inSide ? category : focus;
                             } else if (screen == PICKER && pickFor == PICK_SCREEN_OFF) {
                                 showItem(SCREEN_OFF_ITEM);
+                            } else if (screen == PICKER && pickFor == PICK_GEAR) {
+                                showItem(GEAR_ITEM);
                             } else if (screen == PICKER && pickFor <= PICK_SLEEP) {
                                 focus = powerFocus(pickFor == PICK_SLEEP ? P_SLEEP : P_WHERE);
                                 pickScroll = 0;   // the picker's scroll isn't this short list's
@@ -1457,8 +1635,9 @@ public class SettingsActivity extends Activity {
         private String need(int i) {
             switch (screen) {
                 case MAIN: {
-                    if (inSide || category == CAT_WIFI) return null;
+                    if (inSide || category == CAT_WIFI || category == CAT_APPS) return null;
                     int item = itemAt(i);
+                    if (item == GEAR_ITEM) return RemoteKeys.supported() ? Capabilities.NEED_ADB : Capabilities.NEED_REMOTE_BUTTONS;   // the key service
                     return item == 5 ? Capabilities.NEED_REMOTE_BUTTONS : item == 6 || item == SCREEN_OFF_ITEM ? Capabilities.NEED_ADB : null;
                 }
                 case POWER: {
@@ -1582,6 +1761,12 @@ public class SettingsActivity extends Activity {
         private void pickPower() {
             Context c = getContext();
             String[] choice = choices.get(pickScroll + focus);
+            if (pickFor == PICK_GEAR) {
+                Prefs.setGearKey(choice[0]);
+                HomeMode.ensureRemoteService(c, 0);   // the key service hears the gear key
+                showItem(GEAR_ITEM);
+                return;
+            }
             if (pickFor == PICK_SCREEN_OFF) {
                 Prefs.setScreenOff(Integer.parseInt(choice[0]));
                 showItem(SCREEN_OFF_ITEM);
@@ -1683,6 +1868,9 @@ public class SettingsActivity extends Activity {
             appPkgs.add("");
             // On Sony and Xiaomi, "nothing" leaves the key to the TV, which opens its usual app.
             appLabels.add(RemoteKeys.SONY ? Ui.tr("Sony default") : RemoteKeys.XIAOMI ? Ui.tr("Xiaomi default") : Ui.tr("Nothing"));
+            // A button can also open Android's settings (a gear key with a code of its own, learned here)
+            appPkgs.add(RemoteKeys.ANDROID_SETTINGS);
+            appLabels.add(Ui.tr("Android Settings"));
             // On Xiaomi the Mi button is the remote's Home button: it can open this home screen.
             if (RemoteKeys.XIAOMI) {
                 appPkgs.add(HomeMode.PKG);
@@ -1959,7 +2147,7 @@ public class SettingsActivity extends Activity {
             String title = pickFor == PICK_CITY ? Ui.tr("City")
                     : pickFor == PICK_LANGUAGE ? Ui.tr("Language")
                     : pickFor == PICK_SLEEP ? Ui.tr("Sleep Timer") : pickFor == PICK_PLACE ? Ui.tr("Position")
-                    : pickFor == PICK_SCREEN_OFF ? Ui.tr("Turn the Screen Off")
+                    : pickFor == PICK_SCREEN_OFF ? Ui.tr("Turn the Screen Off") : pickFor == PICK_GEAR ? Ui.tr("Gear Button")
                     : keyLabels()[pickFor - 1];
             c.drawText(title, CONTENT_L * k, 112 * k, pageTitle);
             int rows = rowCount();

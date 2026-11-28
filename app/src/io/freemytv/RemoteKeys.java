@@ -26,6 +26,8 @@ import android.view.KeyEvent;
  * that app (Prefs.noticeKey) and shows in Settings > Remote Buttons, where the person can make it open another app.
  * A button that opens nothing can be taught there (Learn a button, then a press on it). A button is known by its scan
  * code (the remote's own code, which tells apart buttons that share a key code), or its key code when it has none.
+ * The gear key (KEYCODE_SETTINGS) opened the panel of the TV's own home screen, off in FrontEndTV mode, so it opened
+ * nothing: unless it was given an app, it opens Android's settings (or FrontEndTV's, Settings > Remote and Sleep).
  */
 final class RemoteKeys {
     private RemoteKeys() {}
@@ -52,6 +54,8 @@ final class RemoteKeys {
     static final boolean LEARNED = !KNOWN && !is("Amazon");
     /** A learned button with a scan code: SCAN_KEY + scan code. */
     static final int SCAN_KEY = 300_000;
+    /** What a button can open besides an app: Android's settings (for a gear key with a code of its own). */
+    static final String ANDROID_SETTINGS = "@settings";
 
     static boolean supported() {
         return KNOWN || LEARNED;
@@ -173,6 +177,13 @@ final class RemoteKeys {
         boolean ours = false;
         for (int key : Prefs.keys()) ours |= key == keyCode;
         String pkg = ours ? Prefs.keyApp(keyCode) : "";
+        if (pkg.isEmpty() && e.getKeyCode() == KeyEvent.KEYCODE_SETTINGS) {
+            String gear = Prefs.gearKey();
+            if (!Prefs.GEAR_TV.equals(gear)) {
+                if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) openGear(c, gear);
+                return true;
+            }
+        }
         if (pkg.isEmpty()) {
             // Left to the TV: if an app opens right after, it's this button's (onWindow)
             if (LEARNED && e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
@@ -182,6 +193,10 @@ final class RemoteKeys {
             return false;   // "Nothing": the key goes on as if we weren't here
         }
         if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
+            if (pkg.equals(ANDROID_SETTINGS)) {
+                openGear(c, Prefs.GEAR_ANDROID);
+                return true;
+            }
             // Our own package means the home screen in use (Xiaomi's Mi button): ours, or the TV's own after the
             // watchdog handed it back. Not the settings app our launcher icon opens.
             Intent intent = pkg.equals(HomeMode.PKG)
@@ -191,6 +206,18 @@ final class RemoteKeys {
             if (intent != null) c.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         }
         return true;
+    }
+
+    /** The gear key's settings: Android's (the TV's settings app), or FrontEndTV's. */
+    private static void openGear(Context c, String gear) {
+        Intent intent = Prefs.GEAR_FRONTENDTV.equals(gear) ? new Intent().setClassName(c, HomeMode.PKG + ".SettingsActivity")
+                : new Intent(android.provider.Settings.ACTION_SETTINGS);
+        AppLog.w("gear key -> " + gear);
+        try {
+            c.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (android.content.ActivityNotFoundException | SecurityException e) {
+            AppLog.w("gear key: " + e.getMessage());
+        }
     }
 
     /** The app's TV launcher, or its plain one (kept here, not in HomeApps, so the key process stays small). */

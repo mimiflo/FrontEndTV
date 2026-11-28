@@ -16,6 +16,7 @@ Développé par Florian.
 - **Réglages de la TV** en un clic (l'engrenage en haut à droite).
 - **Touches de la télécommande** (Netflix, YouTube…) : reconnues toutes seules, même sur les marques que FrontEndTV ne
   connaît pas (Philips…), et réglables pour ouvrir l'appli de ton choix.
+- **Touche engrenage** de la télécommande : ouvre les paramètres Android (ou les réglages de FrontEndTV).
 - Pensé pour les petites puces des TV : animations calées sur l'écran, seules les zones qui bougent sont redessinées.
 - Retire les applis publicitaires du constructeur (sans les désinstaller) et remplace l'économiseur d'écran.
   Tout revient comme avant en un clic (*Écran d'accueil* → *Original*).
@@ -26,11 +27,13 @@ Développé par Florian.
 
 ### Les réglages de FrontEndTV
 
-Rangés par catégories à gauche (*Écran d'accueil*, *Économiseur d'écran*, *Télécommande et veille*, *Wi-Fi*,
-*TV et mises à jour*) : à droite, seulement ceux de la catégorie choisie, chacun avec une phrase qui dit à quoi il sert.
+Rangés par catégories à gauche (*Écran d'accueil*, *Économiseur d'écran*, *Télécommande et veille*, *Applications*,
+*Wi-Fi*, *TV et mises à jour*) : à droite, seulement ceux de la catégorie choisie, chacun avec une phrase qui dit à quoi il sert.
 
 - **Wi-Fi** : le réseau de la TV et ceux autour ; OK sur un réseau, puis le mot de passe tapé à la télécommande
   (Android 11 ou plus récent). L'icône Wi-Fi en haut à droite y mène aussi.
+- **Applications** : toutes les applis de la TV avec un interrupteur pour les activer ou les désactiver (désactivée, une
+  appli disparaît de la TV mais reste installée). Ce dont la TV a besoin pour fonctionner reste toujours activé.
 - **Économiseur d'écran → Éteindre l'écran** : la TV se met en veille au lieu de laisser l'économiseur allumé
   (tout de suite, ou après 5, 10, 15, 30 min ou 1 h).
 - **Minuterie de veille**, applis du dock, boutons du haut, langue, météo, photos…

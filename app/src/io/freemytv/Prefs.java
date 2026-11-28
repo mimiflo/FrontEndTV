@@ -224,6 +224,37 @@ final class Prefs {
 
     static void setScreenOff(int minutes) { sp().edit().putInt("screenOff", minutes).apply(); }
 
+    // MARK: - The remote's gear key
+
+    /** What the remote's gear key opens in FrontEndTV mode: Android's settings, FrontEndTV's, or what the TV does. */
+    static final String GEAR_ANDROID = "android", GEAR_FRONTENDTV = "frontendtv", GEAR_TV = "tv";
+
+    private static File gearFile() {
+        return new File(app.getFilesDir(), "gear-key");
+    }
+
+    /**
+     * Read at each press by the key service (process :keys), which keeps the settings it first read: a file, like the
+     * buttons' (remote-keys.txt). Android's settings when nothing was picked.
+     */
+    static String gearKey() {
+        if (app == null) return GEAR_ANDROID;
+        try (BufferedReader r = new BufferedReader(new FileReader(gearFile()))) {
+            String v = r.readLine();
+            if (GEAR_FRONTENDTV.equals(v) || GEAR_TV.equals(v)) return v;
+        } catch (IOException | RuntimeException ignored) {
+        }
+        return GEAR_ANDROID;
+    }
+
+    static void setGearKey(String value) {
+        try (FileOutputStream out = new FileOutputStream(gearFile())) {
+            out.write(value.getBytes(StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            AppLog.w("gear key: " + e.getMessage());
+        }
+    }
+
     // MARK: - Top buttons
 
     /**
